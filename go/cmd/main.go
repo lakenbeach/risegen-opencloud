@@ -1091,6 +1091,9 @@ func CloudAdapter_NativeCreateTable(argsJSON *C.char) *C.char {
 	if err := parseArgs(C.GoString(argsJSON), &args); err != nil {
 		return errorReply("invalid_input", err.Error())
 	}
+	if adapter.UsesCQLProvider(args.Config) {
+		return fail(adapter.NativeCreateTableCQL())
+	}
 	client, err := nativeClientFromConfig(args.Config)
 	if err != nil {
 		return fail(err)
@@ -1132,6 +1135,13 @@ func CloudAdapter_NativeDescribeTable(argsJSON *C.char) *C.char {
 	if err := parseArgs(C.GoString(argsJSON), &args); err != nil {
 		return errorReply("invalid_input", err.Error())
 	}
+	if adapter.UsesCQLProvider(args.Config) {
+		desc, err := adapter.NativeDescribeTableCQL(args.Config, args.TableName)
+		if err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{"table": desc})
+	}
 	client, err := nativeClientFromConfig(args.Config)
 	if err != nil {
 		return fail(err)
@@ -1154,6 +1164,9 @@ func CloudAdapter_NativeUpdateTable(argsJSON *C.char) *C.char {
 	}
 	if err := parseArgs(C.GoString(argsJSON), &args); err != nil {
 		return errorReply("invalid_input", err.Error())
+	}
+	if adapter.UsesCQLProvider(args.Config) {
+		return fail(adapter.NativeUpdateTableCQL())
 	}
 	if args.GlobalSecondaryIndexUpdates != "" {
 		return errorReply("unsupported_operation",
@@ -1182,6 +1195,9 @@ func CloudAdapter_NativeDeleteTable(argsJSON *C.char) *C.char {
 	if err := parseArgs(C.GoString(argsJSON), &args); err != nil {
 		return errorReply("invalid_input", err.Error())
 	}
+	if adapter.UsesCQLProvider(args.Config) {
+		return fail(adapter.NativeDeleteTableCQL())
+	}
 	client, err := nativeClientFromConfig(args.Config)
 	if err != nil {
 		return fail(err)
@@ -1203,13 +1219,29 @@ func CloudAdapter_NativeUpdateTimeToLive(argsJSON *C.char) *C.char {
 		return errorReply("invalid_input", err.Error())
 	}
 	var spec struct {
-		Enabled       bool   `json:"Enabled"`
-		AttributeName string `json:"AttributeName"`
+		Enabled           bool   `json:"Enabled"`
+		AttributeName     string `json:"AttributeName"`
+		TTLSeconds        *int   `json:"TTLSeconds"`
+		TTLSecondsSnake   *int   `json:"ttl_seconds"`
+		TimeToLiveSeconds *int   `json:"TimeToLiveSeconds"`
 	}
 	if args.TimeToLiveSpecification != "" {
 		if err := json.Unmarshal([]byte(args.TimeToLiveSpecification), &spec); err != nil {
 			return errorReply("invalid_input", fmt.Sprintf("invalid time_to_live_specification JSON: %v", err))
 		}
+	}
+	if adapter.UsesCQLProvider(args.Config) {
+		ttlOverride := spec.TTLSeconds
+		if ttlOverride == nil {
+			ttlOverride = spec.TTLSecondsSnake
+		}
+		if ttlOverride == nil {
+			ttlOverride = spec.TimeToLiveSeconds
+		}
+		if err := adapter.NativeUpdateTimeToLiveCQL(args.Config, args.TableName, spec.Enabled, spec.AttributeName, ttlOverride); err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{"updated": true})
 	}
 	client, err := nativeClientFromConfig(args.Config)
 	if err != nil {
