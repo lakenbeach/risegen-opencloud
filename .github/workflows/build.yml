@@ -57,9 +57,13 @@ jobs:
 
       - name: Provision CQL contract fixture
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.HOLDING_ASSETS_TOKEN }}
         run: |
           set -euo pipefail
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "HOLDING_ASSETS_TOKEN is unavailable to this repository"
+            exit 1
+          fi
           fixture_root=/home/marcus/Developer/engagerise/engageriseapp
           worktree="$fixture_root/.worktrees/fiscald-deploy"
           sudo mkdir -p /home/marcus/Developer/engagerise
