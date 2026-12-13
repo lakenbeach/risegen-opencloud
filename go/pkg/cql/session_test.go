@@ -10,7 +10,7 @@ import (
 )
 
 // Teste de ponta a ponta contra o Cassandra local (porta 19042, keyspace
-// engagerise). Contador nomeado: 41 tabelas e 10 índices SAI no keyspace
+// engagerise). Contador nomeado: 51 tabelas e 10 índices SAI no keyspace
 // engagerise, medidos no DDL congelado (contracts/cql-schema.cql) e no
 // cluster vivo. Sem conexão o teste FALHA — não há skip.
 func TestOpenSessionLive(t *testing.T) {
@@ -33,7 +33,7 @@ func TestOpenSessionLive(t *testing.T) {
 		t.Fatal("system.local.release_version veio vazio")
 	}
 
-	// (b) Contador: 41 tabelas e 10 índices no keyspace engagerise.
+	// (b) Contador: 51 tabelas e 10 índices no keyspace engagerise.
 	var tables, indexes int
 	if err := sess.Query("SELECT COUNT(*) FROM system_schema.tables WHERE keyspace_name='engagerise'").Scan(&tables); err != nil {
 		t.Fatalf("COUNT de system_schema.tables: %v", err)
@@ -41,8 +41,8 @@ func TestOpenSessionLive(t *testing.T) {
 	if err := sess.Query("SELECT COUNT(*) FROM system_schema.indexes WHERE keyspace_name='engagerise'").Scan(&indexes); err != nil {
 		t.Fatalf("COUNT de system_schema.indexes: %v", err)
 	}
-	if tables != 41 {
-		t.Errorf("tabelas no keyspace engagerise: obtido %d, esperado 41", tables)
+	if tables != 51 {
+		t.Errorf("tabelas no keyspace engagerise: obtido %d, esperado 51", tables)
 	}
 	if indexes != 10 {
 		t.Errorf("índices no keyspace engagerise: obtido %d, esperado 10", indexes)
