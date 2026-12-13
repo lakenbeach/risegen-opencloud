@@ -14,6 +14,12 @@ jobs:
   go-test:
     name: Go Tests
     runs-on: ubuntu-latest
+    services:
+      cassandra:
+        image: cassandra:5.0.9
+        ports:
+          - 19042:9042
+        options: --health-cmd "cqlsh -e 'describe keyspaces'" --health-interval 10s --health-timeout 5s --health-retries 30
     defaults:
       run:
         working-directory: go
@@ -30,6 +36,19 @@ jobs:
 
       - name: Verify dependencies
         run: go mod verify
+
+      - name: Wait for Cassandra CQL
+        run: |
+          for i in $(seq 1 60); do
+            cid=$(docker ps -q -f ancestor=cassandra:5.0.9 | head -1)
+            if [ -n "$cid" ] && docker exec "$cid" cqlsh -e 'describe keyspaces' >/dev/null 2>&1; then
+              echo "cql ready after ~$((i*5))s"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "cassandra did not become ready in 300s"
+          exit 1
 
       - name: Run Go tests
         run: go test ./... -v -race -count=1
