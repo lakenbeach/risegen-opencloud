@@ -9,11 +9,33 @@ import (
 	"github.com/gocql/gocql"
 )
 
+// requireEngageriseContractSchema declara a dependencia ambiental dos testes
+// que leem o keyspace de contrato completo. O keyspace nao nasce do repo
+// publico; onde ele nao foi provisionado, o skip e a resposta honesta.
+func requireEngageriseContractSchema(t *testing.T) {
+	t.Helper()
+	cfg := NewClusterConfig([]string{"127.0.0.1"}, "system", 19042, 10*time.Second)
+	sess, err := OpenSession(cfg)
+	if err != nil {
+		t.Fatalf("OpenSession system: %v", err)
+	}
+	defer sess.Close()
+	var count int
+	if err := sess.Query("SELECT COUNT(*) FROM system_schema.keyspaces WHERE keyspace_name='engagerise'").Scan(&count); err != nil {
+		t.Fatalf("COUNT de system_schema.keyspaces: %v", err)
+	}
+	if count == 0 {
+		t.Skip("engagerise contract schema not provisioned")
+	}
+}
+
 // Teste de ponta a ponta contra o Cassandra local (porta 19042, keyspace
 // engagerise). Contador nomeado: 51 tabelas e 10 índices SAI no keyspace
 // engagerise, medidos no DDL congelado (contracts/cql-schema.cql) e no
-// cluster vivo. Sem conexão o teste FALHA — não há skip.
+// cluster vivo. O teste exige o keyspace de contrato provisionado; sem ele,
+// declara skip em vez de fingir uma dependencia inexistente.
 func TestOpenSessionLive(t *testing.T) {
+	requireEngageriseContractSchema(t)
 	cfg := NewClusterConfig([]string{"127.0.0.1"}, "engagerise", 19042, 10*time.Second)
 	sess, err := OpenSession(cfg)
 	if err != nil {

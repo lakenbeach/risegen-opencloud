@@ -11,7 +11,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -273,8 +272,7 @@ func TestNativeOpsLiveRoundTrip(t *testing.T) {
 }
 
 const pythonFacadeInteropScript = `
-import json, sys
-sys.path.insert(0, "/home/marcus/Developer/engagerise/engageriseapp/.worktrees/fiscald-deploy")
+import json
 from cassandra.cluster import Cluster
 from backend.db.cql_table import CqlTable
 
@@ -452,6 +450,7 @@ func TestNativeCounterTableLive(t *testing.T) {
 }
 
 func TestNativeInteropPythonFacade(t *testing.T) {
+	requireInteropFixture(t)
 	setupNativeTestKeyspace(t)
 	sess := liveNativeSession(t)
 	defer sess.Close()
@@ -467,11 +466,8 @@ func TestNativeInteropPythonFacade(t *testing.T) {
 		t.Fatalf("NativePutItem interop: %v", err)
 	}
 
-	if _, err := os.Stat(pythonBin); err != nil {
-		t.Fatalf("python do venv ausente: %v", err)
-	}
-	// runPython e a helper compartilhada da T037c (mesmo venv e mesmo modo de
-	// falha). O script instancia a fachada real backend/db/cql_table.py.
+	// runPython injeta a raiz resolvida do app em PYTHONPATH; o script
+	// instancia a fachada real backend/db/cql_table.py.
 	output := runPython(t, pythonFacadeInteropScript)
 	if !strings.Contains(output, "PY_FACADE_INTEROP_OK") {
 		t.Fatalf("interop Python sem marca de sucesso:\n%s", output)
