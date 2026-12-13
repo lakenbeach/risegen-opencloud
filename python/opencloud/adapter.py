@@ -297,8 +297,9 @@ class CloudAdapterBase:
         # raw pointer survives: c_char_p would be converted to Python bytes and
         # the allocation could no longer be released with CloudAdapter_FreeString.
         for func_name in EXPORTED_FUNCTIONS:
-            if hasattr(self.lib, func_name):
-                func = getattr(self.lib, func_name)
+            symbol = f"CloudAdapter_{func_name}"
+            if hasattr(self.lib, symbol):
+                func = getattr(self.lib, symbol)
                 func.restype = ctypes.c_void_p
                 func.argtypes = [ctypes.c_char_p]  # JSON input
 

@@ -11,6 +11,7 @@ Run with:
     cd python && pytest tests/test_adapter.py -v
 """
 
+import ctypes
 import os
 import tempfile
 from unittest import mock
@@ -18,6 +19,7 @@ from unittest import mock
 import pytest
 
 from opencloud.adapter import (
+    EXPORTED_FUNCTIONS,
     CloudAdapterBase,
     CloudAdapterError,
     CloudAdapterNotAvailable,
@@ -70,6 +72,33 @@ def test_wrapper_default_so_path():
     with mock.patch.dict(os.environ):
         os.environ.pop("OPENCLD_SO_PATH", None)
         assert _default_so_path() == "./libcloudadapter.so"
+
+
+def test_exported_signature_setup_uses_cloudadapter_prefix():
+    """Regression: ctypes signatures must bind the exported C symbols.
+
+    The exported ABI names carry the CloudAdapter_ prefix.  Binding the bare
+    Python-side names left restype as int, truncating 64-bit string pointers on
+    Linux and making the first real cgo call read invalid memory.
+    """
+    class FakeLib:
+        pass
+
+    fake_lib = FakeLib()
+    for name in EXPORTED_FUNCTIONS:
+        setattr(fake_lib, f"CloudAdapter_{name}", mock.Mock())
+    fake_lib.CloudAdapter_FreeString = mock.Mock()
+
+    adapter = object.__new__(CloudAdapterBase)
+    adapter.lib = fake_lib
+    adapter._setup_function_signatures()
+
+    for name in EXPORTED_FUNCTIONS:
+        func = getattr(fake_lib, f"CloudAdapter_{name}")
+        assert func.restype is ctypes.c_void_p
+        assert func.argtypes == [ctypes.c_char_p]
+    assert fake_lib.CloudAdapter_FreeString.restype is None
+    assert fake_lib.CloudAdapter_FreeString.argtypes == [ctypes.c_void_p]
 
 
 def test_error_classes_exist():
