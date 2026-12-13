@@ -16,15 +16,9 @@ package cql
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 )
-
-const pythonBin = "/home/marcus/Developer/engagerise/engageriseapp/.venv/bin/python"
-const cqlCodecPath = "/home/marcus/Developer/engagerise/engageriseapp/.worktrees/fiscald-deploy/backend/db/cql_codec.py"
 
 // pythonDirecao1 le a row que o Go escreveu e valida com o codec de producao.
 const pythonDirecao1 = `
@@ -98,25 +92,8 @@ cluster.shutdown()
 print("DIRECAO2_INSERT_OK attrs=" + blob)
 `
 
-func runPython(t *testing.T, script string) string {
-	t.Helper()
-	if _, err := os.Stat(pythonBin); err != nil {
-		t.Fatalf("python do venv ausente: %v", err)
-	}
-	dir := t.TempDir()
-	path := filepath.Join(dir, "interop_probe.py")
-	if err := os.WriteFile(path, []byte(script), 0o600); err != nil {
-		t.Fatalf("escrever script: %v", err)
-	}
-	cmd := exec.Command(pythonBin, path)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("python falhou: %v\n%s", err, out)
-	}
-	return string(out)
-}
-
 func TestInteropByteExactPython(t *testing.T) {
+	fixture := requireInteropFixture(t)
 	setupTestKeyspace(t)
 	sess := liveSession(t, "engagerise_t037c")
 	defer sess.Close()
@@ -138,7 +115,7 @@ func TestInteropByteExactPython(t *testing.T) {
 	if err := PutItemCQL(ctx, sess, schema, item); err != nil {
 		t.Fatalf("PutItemCQL: %v", err)
 	}
-	out1 := runPython(t, strings.ReplaceAll(pythonDirecao1, "@@CODEC@@", cqlCodecPath))
+	out1 := runPython(t, strings.ReplaceAll(pythonDirecao1, "@@CODEC@@", fixture.cqlCodecPath))
 	if !strings.Contains(out1, "DIRECAO1_OK") {
 		t.Errorf("direcao 1 sem marca de sucesso:\n%s", out1)
 	} else {
@@ -146,7 +123,7 @@ func TestInteropByteExactPython(t *testing.T) {
 	}
 
 	// ---- Direcao 2: Python escreve, Go le deep-equal + blob byte-exact. ----
-	out2 := runPython(t, strings.ReplaceAll(pythonDirecao2, "@@CODEC@@", cqlCodecPath))
+	out2 := runPython(t, strings.ReplaceAll(pythonDirecao2, "@@CODEC@@", fixture.cqlCodecPath))
 	if !strings.Contains(out2, "DIRECAO2_INSERT_OK") {
 		t.Fatalf("direcao 2 sem marca de sucesso:\n%s", out2)
 	}

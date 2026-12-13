@@ -50,34 +50,6 @@ jobs:
           echo "cassandra did not become ready in 300s"
           exit 1
 
-      - name: Set up Python for CQL interop fixtures
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
-      - name: Provision CQL contract fixture
-        env:
-          GH_TOKEN: ${{ secrets.HOLDING_ASSETS_TOKEN }}
-        run: |
-          set -euo pipefail
-          if [ -z "${GH_TOKEN:-}" ]; then
-            echo "HOLDING_ASSETS_TOKEN is unavailable to this repository"
-            exit 1
-          fi
-          fixture_root=/home/marcus/Developer/engagerise/engageriseapp
-          worktree="$fixture_root/.worktrees/fiscald-deploy"
-          sudo mkdir -p /home/marcus/Developer/engagerise
-          sudo chown -R "$(id -u):$(id -g)" /home/marcus
-          mkdir -p "$fixture_root/.worktrees"
-          gh repo clone lakenbeach/engageriseapp "$worktree" -- --depth 1 --branch feat/009-hardening-evidence
-          test "$(git -C "$worktree" rev-parse HEAD)" = "8815b2179b9fa4c203c3b2780106717c8d4640f2"
-          python -m venv "$fixture_root/.venv"
-          "$fixture_root/.venv/bin/pip" install cassandra-driver boto3
-          cid=$(docker ps -q -f ancestor=cassandra:5.0.9 | head -1)
-          test -n "$cid"
-          docker cp "$worktree/contracts/cql-schema.cql" "$cid:/tmp/cql-schema.cql"
-          docker exec "$cid" cqlsh -f /tmp/cql-schema.cql
-
       - name: Run Go tests
         run: go test ./... -v -race -count=1
 

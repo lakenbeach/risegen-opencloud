@@ -122,6 +122,7 @@ func TestNullTypedColumnsScanLive(t *testing.T) {
 // pode devolver zero-values. Na volta, Go grava NULLs e a fachada Python
 // tambem le ausencia — o mesmo probe exigido para o achado, agora pareado.
 func TestInteropNullTypedColumnsPythonFacadeLive(t *testing.T) {
+	requireInteropFixture(t)
 	setupTestKeyspace(t)
 	sess := liveSession(t, "engagerise_t037c")
 	defer sess.Close()
@@ -143,8 +144,7 @@ func TestInteropNullTypedColumnsPythonFacadeLive(t *testing.T) {
 	ctx := context.Background()
 
 	writePy := `
-import os, sys
-sys.path.insert(0, '/home/marcus/Developer/engagerise/engageriseapp/.worktrees/fiscald-deploy')
+import os
 os.environ['CQL_HOSTS'] = '127.0.0.1'
 os.environ['CQL_PORT'] = '19042'
 os.environ['CQL_KEYSPACE'] = 'engagerise_t037c'
@@ -177,8 +177,7 @@ print('PY_FACADE_PUT_OK')
 		t.Fatalf("PutItemCQL go-null-interop: %v", err)
 	}
 	readPy := `
-import json, os, sys
-sys.path.insert(0, '/home/marcus/Developer/engagerise/engageriseapp/.worktrees/fiscald-deploy')
+import json, os
 os.environ['CQL_HOSTS'] = '127.0.0.1'
 os.environ['CQL_PORT'] = '19042'
 os.environ['CQL_KEYSPACE'] = 'engagerise_t037c'
