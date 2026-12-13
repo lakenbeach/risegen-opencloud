@@ -509,6 +509,16 @@ func CloudAdapter_Acknowledge(argsJSON *C.char) *C.char {
 	return reply(map[string]interface{}{"acknowledged": len(args.MessageIDs)})
 }
 
+// decodeItemFor despacha o decoder do item JSON: o path CQL preserva os
+// literais numericos (json.Number) para o encoding byte-exato de N; o path
+// docstore mantem float64, que e o que o codec dele espera.
+func decodeItemFor(handle *adapter.TableHandle, raw string) (adapter.Item, error) {
+	if handle.Session != nil {
+		return adapter.DecodeItemPreserveNumbers(raw)
+	}
+	return adapter.DecodeItem(raw)
+}
+
 // --- Database --------------------------------------------------------------
 
 //export CloudAdapter_InitTable
@@ -549,11 +559,16 @@ func CloudAdapter_PutItem(argsJSON *C.char) *C.char {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
 
-	item, err := adapter.DecodeItem(args.Item)
+	item, err := decodeItemFor(handle, args.Item)
 	if err != nil {
 		return fail(err)
 	}
-	if err := adapter.PutItem(ctx(), handle.Collection, item); err != nil {
+	if handle.Session != nil {
+		err = adapter.PutItemCQL(ctx(), handle, item)
+	} else {
+		err = adapter.PutItem(ctx(), handle.Collection, item)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	return reply(map[string]interface{}{"item": item})
@@ -574,12 +589,17 @@ func CloudAdapter_GetItem(argsJSON *C.char) *C.char {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
 
-	keys, err := adapter.DecodeItem(args.Keys)
+	keys, err := decodeItemFor(handle, args.Keys)
 	if err != nil {
 		return fail(err)
 	}
 
-	item, err := adapter.GetItemByKey(ctx(), handle.Collection, keys)
+	var item adapter.Item
+	if handle.Session != nil {
+		item, err = adapter.GetItemByKeyCQL(ctx(), handle, keys)
+	} else {
+		item, err = adapter.GetItemByKey(ctx(), handle.Collection, keys)
+	}
 	if err != nil {
 		if isNotFound(err) {
 			return reply(map[string]interface{}{"item": nil})
@@ -611,14 +631,21 @@ func CloudAdapter_Query(argsJSON *C.char) *C.char {
 		return fail(err)
 	}
 
-	// A DynamoDB Query is always scoped to one partition key; the docstore
-	// driver rejects a bare scan-style query on that provider.
-	partitionKey, partitionValue, err := adapter.PartitionKeyFromFilters(handle, filters)
-	if err != nil {
-		return fail(err)
+	var result *adapter.QueryResult
+	if handle.Session != nil {
+		// CQL: a igualdade na partition key e obrigatoria dentro de QueryCQL
+		// (erro estavel query_sem_partition_key); clustering empurra para o
+		// SELECT e os demais filtros sao client-side apos o fetch.
+		result, err = adapter.QueryCQL(ctx(), handle, filters)
+	} else {
+		// A DynamoDB Query is always scoped to one partition key; the docstore
+		// driver rejects a bare scan-style query on that provider.
+		pk, pv, err2 := adapter.PartitionKeyFromFilters(handle, filters)
+		if err2 != nil {
+			return fail(err2)
+		}
+		result, err = adapter.Query(ctx(), handle.Collection, filters, pk, pv)
 	}
-
-	result, err := adapter.Query(ctx(), handle.Collection, filters, partitionKey, partitionValue)
 	if err != nil {
 		return fail(err)
 	}
@@ -641,7 +668,13 @@ func CloudAdapter_Scan(argsJSON *C.char) *C.char {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
 
-	result, err := adapter.Scan(ctx(), handle.Collection)
+	var result *adapter.QueryResult
+	var err error
+	if handle.Session != nil {
+		result, err = adapter.ScanCQL(ctx(), handle, nil)
+	} else {
+		result, err = adapter.Scan(ctx(), handle.Collection)
+	}
 	if err != nil {
 		return fail(err)
 	}
@@ -663,11 +696,16 @@ func CloudAdapter_DeleteItem(argsJSON *C.char) *C.char {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
 
-	keys, err := adapter.DecodeItem(args.Keys)
+	keys, err := decodeItemFor(handle, args.Keys)
 	if err != nil {
 		return fail(err)
 	}
-	if err := adapter.DeleteItemByKey(ctx(), handle.Collection, keys); err != nil {
+	if handle.Session != nil {
+		err = adapter.DeleteItemByKeyCQL(ctx(), handle, keys)
+	} else {
+		err = adapter.DeleteItemByKey(ctx(), handle.Collection, keys)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	return reply(map[string]interface{}{"deleted": true})
@@ -689,16 +727,21 @@ func CloudAdapter_UpdateItem(argsJSON *C.char) *C.char {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
 
-	keys, err := adapter.DecodeItem(args.Keys)
+	keys, err := decodeItemFor(handle, args.Keys)
 	if err != nil {
 		return fail(err)
 	}
-	updates, err := adapter.DecodeItem(args.Updates)
+	updates, err := decodeItemFor(handle, args.Updates)
 	if err != nil {
 		return fail(err)
 	}
 
-	if err := adapter.UpdateItemByKey(ctx(), handle.Collection, keys, updates); err != nil {
+	if handle.Session != nil {
+		err = adapter.UpdateItemByKeyCQL(ctx(), handle, keys, updates)
+	} else {
+		err = adapter.UpdateItemByKey(ctx(), handle.Collection, keys, updates)
+	}
+	if err != nil {
 		return fail(err)
 	}
 	return reply(map[string]interface{}{"updated": true})
