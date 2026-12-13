@@ -197,14 +197,6 @@ func decodeRowAV(row map[string]interface{}, schema *TableSchema) (map[string]in
 		if !ok || valor == nil {
 			continue
 		}
-		// gocql MapScan materializa timestamp NULL como o zero time quando o
-		// destino e mapa generico; a fachada Python recebe None e omite a
-		// celula. Zero time real e um valor Cassandra valido, mas fora do
-		// dominio operacional do DDL e indistinguivel na fronteira do driver —
-		// conformamos a omissao ao Python.
-		if ts, isTime := valor.(time.Time); isTime && ts.IsZero() && tiposTempo(tipoBase(tipo)) {
-			continue
-		}
 		av, err := avFromNativeColumn(tipo, valor)
 		if err != nil {
 			return nil, err
@@ -1722,16 +1714,13 @@ func NativeQuery(ctx context.Context, sess *gocql.Session, schema *TableSchema, 
 	if consistentRead {
 		operacao = "leitura_condicional"
 	}
+	// Scan nullable compartilhado com o caminho generico (tableops.go): NULL
+	// de coluna tipada chega como nil e decodeRowAV omite a celula, enquanto
+	// zero-values gravados de verdade permanecem presentes — o MapScan direto
+	// materializava NULL como "" / 0 / false / zero time aqui.
 	iter := consistencia(sess, operacao, statement, binds...).WithContext(ctx).Iter()
-	rows := []map[string]interface{}{}
-	for {
-		row := map[string]interface{}{}
-		if !iter.MapScan(row) {
-			break
-		}
-		rows = append(rows, row)
-	}
-	if err := iter.Close(); err != nil {
+	rows, err := scanRowsNullable(iter)
+	if err != nil {
 		return nil, err
 	}
 	if len(startKey) > 0 {
