@@ -57,7 +57,7 @@ jobs:
         run: pip install -e python/
 
       - name: Run Python unit tests
-        run: pytest tests/ -v --ignore=tests/test_integration.py
+        run: pytest python/tests/ -v --ignore=python/tests/test_integration.py
 
   build-lib:
     name: Build Shared Library

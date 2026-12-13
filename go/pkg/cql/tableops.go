@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -557,6 +558,72 @@ func InsertRow(ctx context.Context, sess *gocql.Session, schema *TableSchema, ro
 	return consistencia(sess, "escrita", cql, binds...).WithContext(ctx).Exec()
 }
 
+// scanRowsNullable le todas as rows de um iterador preservando NULL. O
+// MapScan generico do gocql scanneia em valores concretos (string, time.Time,
+// bool, int64...) e perde a distincao NULL/zero-value: uma celula textual NULL
+// volta "" e um timestamp NULL volta o zero time. Aqui cada coluna recebe um
+// destino ponteiro-para-ponteiro, forma nullable suportada pelo driver: NULL
+// mantem o ponteiro interno nil; valor presente — inclusive "", false, 0 ou o
+// zero time real — aloca o ponteiro e decodifica normalmente. O valor exposto
+// no mapa segue a mesma forma concreta do MapScan para celulas nao-nulas.
+func scanRowsNullable(iter *gocql.Iter) ([]map[string]interface{}, error) {
+	if iter == nil {
+		return nil, fmt.Errorf("iterador CQL nulo")
+	}
+	shape, err := iter.RowData()
+	if err != nil {
+		iter.Close()
+		return nil, err
+	}
+	rows := []map[string]interface{}{}
+	for {
+		dest := make([]interface{}, len(shape.Values))
+		holders := make([]reflect.Value, len(shape.Values))
+		for i, proto := range shape.Values {
+			// proto e o destino concreto que RowData usaria (*string, *time.Time,
+			// **inf.Dec...). reflect.New(typeOf(proto)) cria um ponteiro a mais,
+			// que e exatamente a forma nullable reconhecida por gocql.Unmarshal.
+			holder := reflect.New(reflect.TypeOf(proto))
+			dest[i] = holder.Interface()
+			holders[i] = holder
+		}
+		if !iter.Scan(dest...) {
+			break
+		}
+		row := make(map[string]interface{}, len(shape.Columns))
+		for i, col := range shape.Columns {
+			scanned := holders[i].Elem()
+			if scanned.IsNil() {
+				row[col] = nil
+				continue
+			}
+			// RowData.rowMap desreferencia uma vez o destino original. scanned tem
+			// o tipo desse destino original; reproduzir o mesmo passo preserva as
+			// formas concretas esperadas pelos decoders (string, time.Time, bool,
+			// int64, *inf.Dec etc.).
+			row[col] = reflect.Indirect(scanned).Interface()
+		}
+		rows = append(rows, row)
+	}
+	if err := iter.Close(); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// scanRowNullable executa uma query de uma unica row com scan nullable;
+// found false quando ausente.
+func scanRowNullable(query *gocql.Query) (map[string]interface{}, bool, error) {
+	rows, err := scanRowsNullable(query.Iter())
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rows) == 0 {
+		return nil, false, nil
+	}
+	return rows[0], true, nil
+}
+
 // selectRow le a row nativa pela chave completa; found false quando ausente.
 func selectRow(ctx context.Context, sess *gocql.Session, schema *TableSchema, keys map[string]interface{}, operacao string) (map[string]interface{}, bool, error) {
 	binds, err := keyBinds(keys, schema)
@@ -564,15 +631,7 @@ func selectRow(ctx context.Context, sess *gocql.Session, schema *TableSchema, ke
 		return nil, false, err
 	}
 	cql := fmt.Sprintf("SELECT * FROM %s WHERE %s", tableRef(schema), whereKey(schema))
-	row := map[string]interface{}{}
-	err = consistencia(sess, operacao, cql, binds...).WithContext(ctx).MapScan(row)
-	if err != nil {
-		if err == gocql.ErrNotFound {
-			return nil, false, nil
-		}
-		return nil, false, err
-	}
-	return row, true, nil
+	return scanRowNullable(consistencia(sess, operacao, cql, binds...).WithContext(ctx))
 }
 
 // PutItemCQL escreve o item inteiro: INSERT completo com attrs blob +
@@ -694,19 +753,17 @@ func SelectRows(ctx context.Context, sess *gocql.Session, schema *TableSchema, f
 	}
 
 	iter := consistencia(sess, "leitura", cql, binds...).WithContext(ctx).Iter()
-	items := []map[string]interface{}{}
-	row := map[string]interface{}{}
-	for iter.MapScan(row) {
+	rows, err := scanRowsNullable(iter)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]map[string]interface{}, 0, len(rows))
+	for _, row := range rows {
 		item, err := DecodeRow(row, schema)
 		if err != nil {
-			iter.Close()
 			return nil, err
 		}
 		items = append(items, item)
-		row = map[string]interface{}{}
-	}
-	if err := iter.Close(); err != nil {
-		return nil, err
 	}
 	return items, nil
 }
