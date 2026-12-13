@@ -387,6 +387,7 @@ func TestRoundTripLive(t *testing.T) {
 }
 
 func TestDiscoverSchemaLiveEngageriseUsers(t *testing.T) {
+	requireEngageriseContractSchema(t)
 	// Leitura-only no keyspace de contrato: engagerise_users tem particao
 	// email e nenhum clustering, conforme o DDL congelado.
 	sess := liveSession(t, "engagerise")
