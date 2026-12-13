@@ -11,16 +11,20 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gocql/gocql"
 	"github.com/nats-io/nats.go"
 	"gocloud.dev/blob"
 	"gocloud.dev/docstore"
 	"gocloud.dev/pubsub"
 	"gocloud.dev/pubsub/natspubsub"
 	"gocloud.dev/runtimevar"
+
+	"github.com/lakenbeach/risegen-opencloud/go/pkg/cql"
 )
 
 // Bucket is an opened storage bucket.
@@ -105,6 +109,17 @@ type TableHandle struct {
 	NativeClient *NativeDynamoClient
 	// TableName is the actual DynamoDB table name used by the native client.
 	TableName string
+	// Session is the open gocql session when the provider is CQL. Non-nil
+	// Session selects the CQL path in the generic exports; Collection stays
+	// nil on that path.
+	Session *gocql.Session
+	// Keyspace is the CQL keyspace of the table (provider cql only).
+	Keyspace string
+	// ClusteringKey is the single clustering column, empty when the table
+	// has none (model 1PK+1SK; provider cql only).
+	ClusteringKey string
+	// Schema is the discovered table schema (provider cql only).
+	Schema *cql.TableSchema
 }
 
 // SecretHandle is an opened runtimevar secret.
@@ -132,6 +147,12 @@ type providerSettings struct {
 	// PartitionKey / SortKey are the docstore key fields of a DynamoDB table.
 	PartitionKey string
 	SortKey      string
+	// CQL provider settings (provider "cql").
+	Hosts    []string
+	Port     int
+	Keyspace string
+	Username string
+	Password string
 }
 
 func readSettings(config map[string]interface{}) providerSettings {
@@ -160,6 +181,38 @@ func readSettings(config map[string]interface{}) providerSettings {
 		PartitionKey:    str("partition_key", "partitionkey", "primary_key_field"),
 		SortKey:         str("sort_key", "sortkey"),
 	}
+	// CQL provider keys: hosts as a JSON list or a comma-separated string,
+	// port as a JSON number, keyspace/username/password as strings.
+	if raw, ok := config["hosts"]; ok {
+		switch h := raw.(type) {
+		case string:
+			for _, part := range strings.Split(h, ",") {
+				if host := strings.TrimSpace(part); host != "" {
+					settings.Hosts = append(settings.Hosts, host)
+				}
+			}
+		case []interface{}:
+			for _, item := range h {
+				if host, ok := item.(string); ok && host != "" {
+					settings.Hosts = append(settings.Hosts, host)
+				}
+			}
+		}
+	}
+	if raw, ok := config["port"]; ok {
+		switch p := raw.(type) {
+		case float64:
+			settings.Port = int(p)
+		case string:
+			if n, err := strconv.Atoi(p); err == nil {
+				settings.Port = n
+			}
+		}
+	}
+	settings.Keyspace = str("keyspace")
+	settings.Username = str("username")
+	settings.Password = str("password")
+
 	settings.PartitionKey = nameOr(settings.PartitionKey, "pk")
 	// A DynamoDB-compatible endpoint (e.g. ScyllaDB Alternator) needs the
 	// document key fields and a dummy region at open time; the Go CDK
@@ -281,7 +334,78 @@ func OpenTopicFromProviderConfig(name string, config map[string]interface{}) (*T
 	return &TopicHandle{Topic: topic}, nil
 }
 
-// OpenTableFromProviderConfig opens a DynamoDB-compatible collection.
+// isCQL reports whether the config selects the CQL provider: an explicit
+// provider "cql" or an endpoint whose scheme is cql://.
+func (s providerSettings) isCQL() bool {
+	return s.Provider == "cql" || strings.HasPrefix(s.Endpoint, "cql://")
+}
+
+// openTableCQL opens a table on the CQL path: a gocql session via
+// cql.OpenSession plus schema discovery in system_schema.columns. The
+// partition_key/sort_key hints are advisory only — the discovery always
+// wins and a divergent hint is logged and ignored.
+func openTableCQL(s providerSettings, tableName string) (*TableHandle, error) {
+	if err := cql.ValidarIdentificador(tableName); err != nil {
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: err.Error()}
+	}
+	keyspace := s.Keyspace
+	if keyspace == "" {
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: "keyspace is required for provider cql"}
+	}
+	if err := cql.ValidarIdentificador(keyspace); err != nil {
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: err.Error()}
+	}
+	hosts := s.Hosts
+	if len(hosts) == 0 {
+		hosts = []string{"127.0.0.1"}
+	}
+	port := s.Port
+	if port == 0 {
+		port = 9042
+	}
+
+	cfg := cql.NewClusterConfig(hosts, keyspace, port, 10*time.Second)
+	if s.Username != "" {
+		cfg.Authenticator = gocql.PasswordAuthenticator{Username: s.Username, Password: s.Password}
+	}
+	sess, err := cql.OpenSession(cfg)
+	if err != nil {
+		return nil, &DatabaseError{Code: "OPEN_COLLECTION", Message: "failed to open CQL session", Err: err}
+	}
+
+	schema, err := cql.DiscoverSchema(sess, keyspace, tableName)
+	if err != nil {
+		sess.Close()
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: err.Error(), Err: err}
+	}
+
+	// A descoberta vence: hint divergente e ignorado, com registro em log.
+	if s.PartitionKey != "" && s.PartitionKey != "pk" && s.PartitionKey != schema.PartitionKey.Name {
+		slog.Default().Warn("partition_key hint diverges from discovered schema; discovery wins",
+			"hint", s.PartitionKey, "discovered", schema.PartitionKey.Name, "table", tableName)
+	}
+	if s.SortKey != "" && (!schema.HasClustering || s.SortKey != schema.ClusteringKey.Name) {
+		slog.Default().Warn("sort_key hint diverges from discovered schema; discovery wins",
+			"hint", s.SortKey, "table", tableName)
+	}
+
+	clustering := ""
+	if schema.HasClustering {
+		clustering = schema.ClusteringKey.Name
+	}
+	return &TableHandle{
+		PartitionKey:  schema.PartitionKey.Name,
+		SortKey:       clustering,
+		TableName:     tableName,
+		Session:       sess,
+		Keyspace:      keyspace,
+		ClusteringKey: clustering,
+		Schema:        schema,
+	}, nil
+}
+
+// OpenTableFromProviderConfig opens a DynamoDB-compatible collection, or a
+// CQL table when the provider is "cql" (or the endpoint scheme is cql://).
 func OpenTableFromProviderConfig(name string, config map[string]interface{}) (*TableHandle, error) {
 	s := readSettings(config)
 	s.applyCredentials()
@@ -289,6 +413,10 @@ func OpenTableFromProviderConfig(name string, config map[string]interface{}) (*T
 	tableName := nameOr(name, s.Table)
 	if tableName == "" {
 		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: "table_name is required"}
+	}
+
+	if s.isCQL() {
+		return openTableCQL(s, tableName)
 	}
 
 	collection, err := OpenCollection(context.Background(), DatabaseConfig{
@@ -558,6 +686,24 @@ func DecodeItem(raw string) (Item, error) {
 	}
 	var item Item
 	if err := json.Unmarshal([]byte(raw), &item); err != nil {
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: fmt.Sprintf("invalid item JSON: %v", err)}
+	}
+	return item, nil
+}
+
+// DecodeItemPreserveNumbers parses a JSON-encoded item/keys string keeping
+// every number literal as json.Number. The CQL path needs the exact literal
+// ('5' vs '5.0') to reproduce byte-identical AttributeValue N encodings;
+// the docstore path must NOT use this variant — its codec would encode
+// json.Number as a string.
+func DecodeItemPreserveNumbers(raw string) (Item, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: "item/keys JSON is required"}
+	}
+	var item Item
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&item); err != nil {
 		return nil, &DatabaseError{Code: "INVALID_CONFIG", Message: fmt.Sprintf("invalid item JSON: %v", err)}
 	}
 	return item, nil
