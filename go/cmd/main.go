@@ -774,8 +774,27 @@ func CloudAdapter_NativeQuery(argsJSON *C.char) *C.char {
 	if !ok {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
-	if handle.NativeClient == nil {
+	if handle.Session == nil && handle.NativeClient == nil {
 		return errorReply("unsupported_operation", "native DynamoDB operations are not available for this table")
+	}
+
+	if handle.Session != nil {
+		result, err := adapter.NativeQueryCQL(
+			ctx(), handle,
+			args.PKField, args.PKValue,
+			args.SKField, args.SKCondition, args.IndexName,
+			args.FilterExpr, args.ExpressionNames, args.ExpressionValues, args.StartKey,
+			args.Limit, args.ScanForward, args.ConsistentRead,
+		)
+		if err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{
+			"items":              result.Items,
+			"last_evaluated_key": result.LastEvaluatedKey,
+			"count":              result.Count,
+			"scanned_count":      result.ScannedCount,
+		})
 	}
 
 	var exprNames, exprValues map[string]interface{}
@@ -832,8 +851,24 @@ func CloudAdapter_NativeUpdateItem(argsJSON *C.char) *C.char {
 	if !ok {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
-	if handle.NativeClient == nil {
+	if handle.Session == nil && handle.NativeClient == nil {
 		return errorReply("unsupported_operation", "native DynamoDB operations are not available for this table")
+	}
+
+	returnValues := args.ReturnValues
+	if returnValues == "" {
+		returnValues = "NONE"
+	}
+	if handle.Session != nil {
+		item, err := adapter.NativeUpdateItemCQL(
+			ctx(), handle, args.Key,
+			args.UpdateExpr, args.ConditionExpr,
+			args.ExpressionNames, args.ExpressionValues, returnValues,
+		)
+		if err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{"item": item})
 	}
 
 	var key map[string]interface{}
@@ -850,10 +885,6 @@ func CloudAdapter_NativeUpdateItem(argsJSON *C.char) *C.char {
 		if err := json.Unmarshal([]byte(args.ExpressionValues), &exprValues); err != nil {
 			return errorReply("invalid_input", fmt.Sprintf("invalid expression_values JSON: %v", err))
 		}
-	}
-	returnValues := args.ReturnValues
-	if returnValues == "" {
-		returnValues = "NONE"
 	}
 
 	item, err := adapter.NativeUpdateItem(
@@ -885,8 +916,18 @@ func CloudAdapter_NativePutItem(argsJSON *C.char) *C.char {
 	if !ok {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
-	if handle.NativeClient == nil {
+	if handle.Session == nil && handle.NativeClient == nil {
 		return errorReply("unsupported_operation", "native DynamoDB operations are not available for this table")
+	}
+
+	if handle.Session != nil {
+		if err := adapter.NativePutItemCQL(
+			ctx(), handle, args.Item,
+			args.ConditionExpr, args.ExpressionNames, args.ExpressionValues,
+		); err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{"put": true})
 	}
 
 	var item map[string]interface{}
@@ -923,6 +964,7 @@ func CloudAdapter_NativeDeleteItem(argsJSON *C.char) *C.char {
 		ConditionExpr    string `json:"condition_expr"`
 		ExpressionNames  string `json:"expression_names"`
 		ExpressionValues string `json:"expression_values"`
+		ReturnValues     string `json:"return_values"`
 	}
 	if err := parseArgs(C.GoString(argsJSON), &args); err != nil {
 		return errorReply("invalid_input", err.Error())
@@ -932,8 +974,20 @@ func CloudAdapter_NativeDeleteItem(argsJSON *C.char) *C.char {
 	if !ok {
 		return errorReply("not_initialized", "table not initialized; call InitTable first")
 	}
-	if handle.NativeClient == nil {
+	if handle.Session == nil && handle.NativeClient == nil {
 		return errorReply("unsupported_operation", "native DynamoDB operations are not available for this table")
+	}
+
+	if handle.Session != nil {
+		item, err := adapter.NativeDeleteItemCQL(
+			ctx(), handle, args.Key,
+			args.ConditionExpr, args.ExpressionNames, args.ExpressionValues,
+			args.ReturnValues,
+		)
+		if err != nil {
+			return fail(err)
+		}
+		return reply(map[string]interface{}{"deleted": true, "item": item})
 	}
 
 	var key map[string]interface{}
